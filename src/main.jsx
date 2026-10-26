@@ -2,7 +2,7 @@ import React,{useEffect,useState,useMemo} from 'react';
 import{createRoot}from'react-dom/client';
 import{BookOpen,LogOut,Plus,CheckCircle,Download,ShieldCheck,CalendarDays}from'lucide-react';
 import{jsPDF}from'jspdf';
-import*as XLSX from'xlsx';
+import ExcelJS from 'exceljs';
 import{supabase,configured}from'./supabase';
 import './style.css';
 import AdminDashboard from './AdminDashboard';
@@ -29,7 +29,64 @@ function App(){
  const verified=visible.filter(e=>e.status==='approved');
  const exportColumns=[['student_name','Student name'],['roll_no','Roll number'],['department_name','Department'],['course_name','Course'],['headline','Headline'],['event_name','Event name'],['event_date','Event date'],['event_time','Event time'],['activity_type','Activity type'],['venue','Venue'],['organizer','Organizer'],['team_name','Team name'],['project_title','Project title'],['result','Result'],['level','Level'],['student_role','Student role'],['participants','Other participants'],['missed_classes','Classes missed'],['permission_status','Permission status'],['attendance_status','Attendance status'],['proof_type','Proof type'],['report','Report'],['status','Verification status'],['created_at','Submitted at'],['photo_count','Photos attached'],['proof_count','Proofs attached']];
  const exportRows=rows=>rows.map(r=>{const u=submitters[r.id]||{};return Object.fromEntries(exportColumns.map(([key,label])=>[label,key==='student_name'?u.student_name||'—':key==='roll_no'?u.roll_no||'—':key==='department_name'?u.department_name||departments.find(d=>d.id===r.department_id)?.name||'—':key==='course_name'?u.course_name||courses.find(c=>c.id===r.course_id)?.name||'—':key==='photo_count'?r.photo_count??0:key==='proof_count'?r.proof_count??0:r[key]??'']))});
- const exportXlsx=(rows,name)=>{const sheet=XLSX.utils.json_to_sheet(exportRows(rows));const b=XLSX.utils.book_new();XLSX.utils.book_append_sheet(b,sheet,'Activities');XLSX.writeFile(b,`${name}.xlsx`)};
+ const exportXlsx = async (rows, name) => {
+  try {
+    const data = exportRows(rows);
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('Activities');
+
+    const headers = exportColumns.map(([, label]) => label);
+
+    worksheet.columns = headers.map(header => ({
+      header,
+      key: header,
+      width: 24
+    }));
+
+    data.forEach(record => {
+      worksheet.addRow(
+        headers.map(header => {
+          const value = record[header];
+          if (value === null || value === undefined) return '';
+          if (typeof value === 'string' && /^[\s]*[=+\-@]/.test(value)) {
+            return { text: value };
+          }
+          return value;
+        })
+      );
+    });
+
+    worksheet.getRow(1).font = { bold: true };
+    worksheet.getRow(1).alignment = { vertical: 'middle' };
+
+    worksheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+    const buffer = await workbook.xlsx.writeBuffer();
+
+    const blob = new Blob(
+      [buffer],
+      {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      }
+    );
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+
+    link.href = url;
+    link.download = `${name}.xlsx`;
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  } catch (error) {
+    console.error('Excel export failed:', error);
+    say('Excel export failed: ' + error.message);
+  }
+};
  const exportPdf=(rows,name)=>{const d=new jsPDF();let y=18;const line=(label,value)=>{const lines=d.splitTextToSize(`${label}: ${String(value??'—')}`,180);if(y+lines.length*5>276){d.addPage();y=18}d.text(lines,14,y);y+=lines.length*5+2};d.setFontSize(14);d.text('CampusFolio - Activity Report',14,y);y+=12;d.setFontSize(9);exportRows(rows).forEach((r,i)=>{if(y>245){d.addPage();y=18}line('Record',i+1);Object.entries(r).forEach(([k,v])=>line(k,v));y+=8});d.save(name+'.pdf')};
  async function authenticate(ev){ev.preventDefault();setBusy(true);say('');try{if(signup){if(!auth.department_id)throw Error('Select a department');if(auth.role==='student'&&(!auth.course_id||!auth.roll_no))throw Error('Course and roll number are required');const{error}=await supabase.auth.signUp({email:auth.email,password:auth.password,options:{data:{role:auth.role,full_name:auth.full_name,department_id:auth.department_id,course_id:auth.role==='student'||auth.role==='faculty'?auth.course_id:null,roll_no:auth.roll_no}}});if(error)throw error;say('Registration submitted. Confirm your email if required. Faculty, HOD and editorial roles need administrator approval.');setSignup(false)}else{const{error}=await supabase.auth.signInWithPassword({email:auth.email,password:auth.password});if(error)throw error}}catch(e){say(e.message)}finally{setBusy(false)}}
 
