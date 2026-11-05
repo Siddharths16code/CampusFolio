@@ -231,11 +231,336 @@ GRANT EXECUTE ON FUNCTION public.attendance_is_pc(uuid),
 
 COMMIT;
 
+
+-- ============================================================
+-- V12 WORKFLOW RPCs — all transitions are server-side and audited.
+-- ============================================================
+
+-- Private proof bucket. Students upload to <auth.uid()>/<uuid> before submitting.
+INSERT INTO storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+VALUES ('attendance-evidence','attendance-evidence',false,8388608,
+        ARRAY['application/pdf','image/jpeg','image/png','image/webp'])
+ON CONFLICT (id) DO UPDATE SET public=false,file_size_limit=8388608,
+  allowed_mime_types=EXCLUDED.allowed_mime_types;
+
+DROP POLICY IF EXISTS attendance_evidence_upload_owner ON storage.objects;
+CREATE POLICY attendance_evidence_upload_owner ON storage.objects
+  FOR INSERT TO authenticated WITH CHECK (
+    bucket_id='attendance-evidence'
+    AND (storage.foldername(name))[1]=(SELECT auth.uid())::text
+  );
+DROP POLICY IF EXISTS attendance_evidence_read_authorized ON storage.objects;
+CREATE POLICY attendance_evidence_read_authorized ON storage.objects
+  FOR SELECT TO authenticated USING (
+    bucket_id='attendance-evidence'
+    AND EXISTS (SELECT 1 FROM public.attendance_request_evidence e
+      WHERE e.storage_path=name AND public.attendance_can_read(e.request_id))
+  );
+
+-- Student submits an event participation/attendance request to their PC.
+CREATE OR REPLACE FUNCTION public.attendance_submit_student_request(
+  p_term uuid, p_event_name text, p_event_date date,
+  p_starts_at time, p_ends_at time, p_venue text, p_description text,
+  p_evidence_path text, p_file_name text, p_mime_type text, p_file_size bigint
+) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+DECLARE me public.profiles%ROWTYPE; placement public.attendance_student_placements%ROWTYPE;
+  request_id uuid;
+BEGIN
+  SELECT * INTO me FROM public.profiles
+    WHERE user_id=auth.uid() AND role='student' AND verified_by_admin=true;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Approved student account required'; END IF;
+  SELECT * INTO placement FROM public.attendance_student_placements
+    WHERE student_id=auth.uid();
+  IF NOT FOUND OR placement.term_id<>p_term THEN
+    RAISE EXCEPTION 'Your current academic course/year/semester placement is not configured';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.attendance_academic_terms t
+    WHERE t.id=p_term AND t.is_active AND t.course_id=placement.course_id
+      AND t.department_id=placement.department_id) THEN
+    RAISE EXCEPTION 'Academic term is inactive or does not match your placement';
+  END IF;
+  IF length(trim(coalesce(p_event_name,''))) NOT BETWEEN 2 AND 180
+    OR p_event_date IS NULL OR p_evidence_path IS NULL
+    OR length(trim(coalesce(p_file_name,''))) NOT BETWEEN 1 AND 255
+    OR p_mime_type NOT IN ('application/pdf','image/jpeg','image/png','image/webp')
+    OR p_file_size NOT BETWEEN 1 AND 8388608
+    OR split_part(p_evidence_path,'/',1)<>auth.uid()::text THEN
+    RAISE EXCEPTION 'Invalid event details or evidence file';
+  END IF;
+  IF p_ends_at IS NOT NULL AND p_starts_at IS NOT NULL AND p_ends_at<=p_starts_at THEN
+    RAISE EXCEPTION 'End time must be later than start time';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM storage.objects o
+    WHERE o.bucket_id='attendance-evidence' AND o.name=p_evidence_path
+      AND o.owner_id=auth.uid()::text) THEN
+    RAISE EXCEPTION 'Evidence upload not found or not owned by you';
+  END IF;
+  INSERT INTO public.attendance_requests(
+    source,student_id,submitted_by,department_id,course_id,term_id,
+    event_name,event_date,starts_at,ends_at,venue,description,status
+  ) VALUES ('student',auth.uid(),auth.uid(),placement.department_id,
+    placement.course_id,placement.term_id,trim(p_event_name),p_event_date,
+    p_starts_at,p_ends_at,nullif(trim(p_venue),''),nullif(trim(p_description),''),
+    'submitted_to_pc') RETURNING id INTO request_id;
+  INSERT INTO public.attendance_request_students(request_id,student_id,department_id,course_id,term_id)
+    VALUES(request_id,auth.uid(),placement.department_id,placement.course_id,placement.term_id);
+  INSERT INTO public.attendance_request_evidence(request_id,uploaded_by,storage_path,file_name,mime_type,file_size)
+    VALUES(request_id,auth.uid(),p_evidence_path,p_file_name,p_mime_type,p_file_size);
+  RETURN request_id;
+END $;
+
+-- DSW Dean creates one university-wide event and submits a participant roster.
+-- The roster is grouped into separate course/term requests for Chairperson review.
+CREATE OR REPLACE FUNCTION public.attendance_dsw_create_and_submit_event(
+  p_event_name text, p_event_date date, p_starts_at time, p_ends_at time,
+  p_venue text, p_details text, p_student_ids jsonb
+) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+DECLARE event_id uuid; group_row record; request_id uuid; input_count integer; valid_count integer;
+BEGIN
+  IF NOT public.attendance_is_dsw(NULL) THEN RAISE EXCEPTION 'University-wide DSW Dean permission required'; END IF;
+  IF length(trim(coalesce(p_event_name,''))) NOT BETWEEN 2 AND 180
+    OR p_event_date IS NULL OR jsonb_typeof(p_student_ids)<>'array' THEN
+    RAISE EXCEPTION 'Event name, date and student roster are required';
+  END IF;
+  input_count:=jsonb_array_length(p_student_ids);
+  IF input_count<1 OR input_count>1000 THEN RAISE EXCEPTION 'Roster must contain between 1 and 1000 students'; END IF;
+  IF p_ends_at IS NOT NULL AND p_starts_at IS NOT NULL AND p_ends_at<=p_starts_at THEN
+    RAISE EXCEPTION 'End time must be later than start time';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements_text(p_student_ids) x
+    GROUP BY x.value HAVING count(*)>1) THEN RAISE EXCEPTION 'Duplicate student in roster'; END IF;
+  SELECT count(*) INTO valid_count
+  FROM jsonb_array_elements_text(p_student_ids) x
+  JOIN public.profiles p ON p.user_id=x.value::uuid
+    AND p.role='student' AND p.verified_by_admin
+  JOIN public.attendance_student_placements sp ON sp.student_id=p.user_id
+  JOIN public.attendance_academic_terms t ON t.id=sp.term_id AND t.is_active
+    AND t.course_id=sp.course_id AND t.department_id=sp.department_id;
+  IF valid_count<>input_count THEN
+    RAISE EXCEPTION 'Every roster student must have an approved account and an active academic placement';
+  END IF;
+  INSERT INTO public.dsw_events(created_by,department_id,event_name,event_date,starts_at,ends_at,venue,details,status)
+    VALUES(auth.uid(),NULL,trim(p_event_name),p_event_date,p_starts_at,p_ends_at,
+      nullif(trim(p_venue),''),nullif(trim(p_details),''),'submitted')
+    RETURNING id INTO event_id;
+
+  FOR group_row IN
+    SELECT sp.department_id,sp.course_id,sp.term_id
+    FROM jsonb_array_elements_text(p_student_ids) x
+    JOIN public.attendance_student_placements sp ON sp.student_id=x.value::uuid
+    GROUP BY sp.department_id,sp.course_id,sp.term_id
+  LOOP
+    INSERT INTO public.attendance_requests(
+      source,dsw_event_id,submitted_by,department_id,course_id,term_id,
+      event_name,event_date,starts_at,ends_at,venue,description,status
+    ) VALUES ('dsw',event_id,auth.uid(),group_row.department_id,group_row.course_id,
+      group_row.term_id,trim(p_event_name),p_event_date,p_starts_at,p_ends_at,
+      nullif(trim(p_venue),''),nullif(trim(p_details),''),'pending_chairperson')
+    RETURNING id INTO request_id;
+
+    INSERT INTO public.attendance_request_students(request_id,student_id,department_id,course_id,term_id)
+    SELECT request_id,sp.student_id,sp.department_id,sp.course_id,sp.term_id
+    FROM jsonb_array_elements_text(p_student_ids) x
+    JOIN public.attendance_student_placements sp ON sp.student_id=x.value::uuid
+    WHERE sp.department_id=group_row.department_id
+      AND sp.course_id=group_row.course_id AND sp.term_id=group_row.term_id;
+  END LOOP;
+  RETURN event_id;
+END $;
+
+-- PC forwards a student's request to the Chairperson. PC may re-forward a returned request.
+CREATE OR REPLACE FUNCTION public.attendance_pc_forward_to_chair(
+  p_request uuid, p_remark text DEFAULT ''
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+DECLARE r public.attendance_requests%ROWTYPE;
+BEGIN
+  SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
+  IF NOT FOUND OR NOT public.attendance_is_pc(r.course_id) THEN RAISE EXCEPTION 'Assigned Program Coordinator access required'; END IF;
+  IF r.source<>'student' OR r.status NOT IN ('submitted_to_pc','chairperson_returned') THEN
+    RAISE EXCEPTION 'This request cannot be forwarded to the Chairperson in its current state';
+  END IF;
+  UPDATE public.attendance_requests SET status='pending_chairperson',updated_at=now() WHERE id=p_request;
+  INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
+    VALUES(p_request,auth.uid(),'program_coordinator','forwarded',nullif(trim(p_remark),''));
+END $;
+
+-- PC may return a student request for correction or reject it with a recorded reason.
+CREATE OR REPLACE FUNCTION public.attendance_pc_return_or_reject(
+  p_request uuid, p_reject boolean, p_remark text
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+DECLARE r public.attendance_requests%ROWTYPE;
+BEGIN
+  SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
+  IF NOT FOUND OR NOT public.attendance_is_pc(r.course_id) THEN RAISE EXCEPTION 'Assigned Program Coordinator access required'; END IF;
+  IF r.source<>'student' OR r.status NOT IN
+    ('submitted_to_pc','chairperson_returned','chairperson_verified') THEN
+    RAISE EXCEPTION 'This request cannot be returned or rejected in its current state';
+  END IF;
+  IF length(trim(coalesce(p_remark,'')))=0 THEN RAISE EXCEPTION 'A remark/reason is required'; END IF;
+  UPDATE public.attendance_requests SET
+    status=CASE WHEN p_reject THEN 'rejected_by_pc' ELSE 'returned_to_student_by_pc' END,
+    updated_at=now() WHERE id=p_request;
+  INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
+    VALUES(p_request,auth.uid(),'program_coordinator',
+      CASE WHEN p_reject THEN 'rejected' ELSE 'returned' END,trim(p_remark));
+END $;
+
+-- Chairperson verifies, returns to PC with remarks, or rejects the request.
+CREATE OR REPLACE FUNCTION public.attendance_chairperson_decide(
+  p_request uuid, p_decision text, p_remark text DEFAULT ''
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+DECLARE r public.attendance_requests%ROWTYPE; me public.profiles%ROWTYPE;
+BEGIN
+  SELECT * INTO me FROM public.profiles
+    WHERE user_id=auth.uid() AND role='chairperson' AND verified_by_admin=true;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Approved Chairperson account required'; END IF;
+  SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
+  IF NOT FOUND OR r.department_id<>me.department_id OR r.status<>'pending_chairperson' THEN
+    RAISE EXCEPTION 'Request is unavailable or not awaiting Chairperson review';
+  END IF;
+  IF p_decision NOT IN ('verified','returned','rejected') THEN RAISE EXCEPTION 'Invalid Chairperson decision'; END IF;
+  IF p_decision<>'verified' AND length(trim(coalesce(p_remark,'')))=0 THEN
+    RAISE EXCEPTION 'A remark/reason is required';
+  END IF;
+  UPDATE public.attendance_requests SET status=CASE p_decision
+    WHEN 'verified' THEN 'chairperson_verified'
+    WHEN 'returned' THEN 'chairperson_returned'
+    ELSE 'chairperson_rejected' END,updated_at=now()
+    WHERE id=p_request;
+  INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
+    VALUES(p_request,auth.uid(),'chairperson',p_decision,nullif(trim(p_remark),''));
+END $;
+
+-- PC dispatches only Chairperson-verified requests to every faculty mapped to that course.
+CREATE OR REPLACE FUNCTION public.attendance_pc_dispatch_to_faculty(p_request uuid)
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+DECLARE r public.attendance_requests%ROWTYPE; n integer;
+BEGIN
+  SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
+  IF NOT FOUND OR NOT public.attendance_is_pc(r.course_id) THEN RAISE EXCEPTION 'Assigned Program Coordinator access required'; END IF;
+  IF r.status<>'chairperson_verified' THEN RAISE EXCEPTION 'Only Chairperson-verified requests can be dispatched'; END IF;
+  INSERT INTO public.attendance_faculty_dispatches(request_id,faculty_id,dispatched_by)
+  SELECT p_request,ca.faculty_id,auth.uid()
+  FROM public.coordinator_assignments ca
+  JOIN public.profiles f ON f.user_id=ca.faculty_id
+  WHERE ca.course_id=r.course_id AND f.role='faculty' AND f.verified_by_admin
+  ON CONFLICT(request_id,faculty_id) DO NOTHING;
+  GET DIAGNOSTICS n=ROW_COUNT;
+  IF NOT EXISTS (SELECT 1 FROM public.attendance_faculty_dispatches WHERE request_id=p_request) THEN
+    RAISE EXCEPTION 'No approved faculty are mapped to this course';
+  END IF;
+  UPDATE public.attendance_requests SET status='forwarded_to_faculty',updated_at=now()
+    WHERE id=p_request;
+  INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
+    VALUES(p_request,auth.uid(),'program_coordinator','forwarded','Dispatched to mapped faculty');
+  RETURN n;
+END $;
+
+-- Student resubmits a PC-returned request. Earlier reviews/evidence remain preserved.
+CREATE OR REPLACE FUNCTION public.attendance_student_resubmit(
+  p_request uuid,p_event_name text,p_event_date date,p_starts_at time,
+  p_ends_at time,p_venue text,p_description text,
+  p_evidence_path text,p_file_name text,p_mime_type text,p_file_size bigint
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+DECLARE r public.attendance_requests%ROWTYPE;
+BEGIN
+  SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
+  IF NOT FOUND OR r.source<>'student' OR r.student_id<>auth.uid()
+    OR r.status<>'returned_to_student_by_pc' THEN
+    RAISE EXCEPTION 'Only your request returned by the Program Coordinator can be resubmitted';
+  END IF;
+  IF length(trim(coalesce(p_event_name,''))) NOT BETWEEN 2 AND 180
+    OR p_event_date IS NULL OR p_evidence_path IS NULL
+    OR length(trim(coalesce(p_file_name,''))) NOT BETWEEN 1 AND 255
+    OR p_mime_type NOT IN ('application/pdf','image/jpeg','image/png','image/webp')
+    OR p_file_size NOT BETWEEN 1 AND 8388608
+    OR split_part(p_evidence_path,'/',1)<>auth.uid()::text THEN
+    RAISE EXCEPTION 'Invalid event details or evidence file';
+  END IF;
+  IF p_ends_at IS NOT NULL AND p_starts_at IS NOT NULL AND p_ends_at<=p_starts_at THEN
+    RAISE EXCEPTION 'End time must be later than start time';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM storage.objects o
+    WHERE o.bucket_id='attendance-evidence' AND o.name=p_evidence_path
+      AND o.owner_id=auth.uid()::text) THEN
+    RAISE EXCEPTION 'Evidence upload not found or not owned by you';
+  END IF;
+  UPDATE public.attendance_requests SET event_name=trim(p_event_name),
+    event_date=p_event_date,starts_at=p_starts_at,ends_at=p_ends_at,
+    venue=nullif(trim(p_venue),''),description=nullif(trim(p_description),''),
+    status='submitted_to_pc',revision_number=revision_number+1,updated_at=now()
+    WHERE id=p_request;
+  INSERT INTO public.attendance_request_evidence(request_id,uploaded_by,storage_path,file_name,mime_type,file_size)
+    VALUES(p_request,auth.uid(),p_evidence_path,p_file_name,p_mime_type,p_file_size);
+END $;
+
+-- Safe, role-filtered dashboard feed; no direct cross-student profile access is granted.
+CREATE OR REPLACE FUNCTION public.attendance_dashboard_rows(
+  p_status text DEFAULT NULL,p_course uuid DEFAULT NULL,p_term uuid DEFAULT NULL
+) RETURNS TABLE(
+  request_id uuid, source text, event_name text, event_date date,
+  starts_at time, ends_at time, venue text, description text, request_status text,
+  revision_number integer, student_id uuid, student_name text, roll_no text,
+  department_id uuid, department_name text, course_id uuid, course_name text,
+  term_id uuid, academic_year_label text, year_number smallint,
+  semester_number smallint, latest_reviewer_role text, latest_decision text,
+  latest_remark text, latest_reviewed_at timestamptz
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $
+  SELECT r.id,r.source,r.event_name,r.event_date,r.starts_at,r.ends_at,r.venue,
+    r.description,r.status,r.revision_number,s.user_id,s.full_name,s.roll_no,
+    d.id,d.name,c.id,c.name,t.id,t.academic_year_label,t.year_number,t.semester_number,
+    lr.reviewer_role,lr.decision,lr.remark,lr.created_at
+  FROM public.attendance_requests r
+  JOIN public.attendance_request_students rs ON rs.request_id=r.id
+  JOIN public.profiles s ON s.user_id=rs.student_id
+  JOIN public.departments d ON d.id=r.department_id
+  JOIN public.courses c ON c.id=r.course_id
+  JOIN public.attendance_academic_terms t ON t.id=r.term_id
+  LEFT JOIN LATERAL (
+    SELECT ar.reviewer_role,ar.decision,ar.remark,ar.created_at
+    FROM public.attendance_reviews ar WHERE ar.request_id=r.id
+    ORDER BY ar.created_at DESC LIMIT 1
+  ) lr ON true
+  WHERE public.attendance_can_read(r.id)
+    AND (p_status IS NULL OR r.status=p_status)
+    AND (p_course IS NULL OR r.course_id=p_course)
+    AND (p_term IS NULL OR r.term_id=p_term)
+  ORDER BY r.event_date DESC,r.created_at DESC,s.full_name;
+$;
+
+-- All privileged functions are callable only by authenticated sessions and enforce auth.uid().
+REVOKE ALL ON FUNCTION public.attendance_submit_student_request(uuid,text,date,time,time,text,text,text,text,text,bigint),
+  public.attendance_dsw_create_and_submit_event(text,date,time,time,text,text,jsonb),
+  public.attendance_pc_forward_to_chair(uuid,text),
+  public.attendance_pc_return_or_reject(uuid,boolean,text),
+  public.attendance_chairperson_decide(uuid,text,text),
+  public.attendance_pc_dispatch_to_faculty(uuid),
+  public.attendance_student_resubmit(uuid,text,date,time,time,text,text,text,text,text,bigint),
+  public.attendance_dashboard_rows(text,uuid,uuid)
+FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.attendance_submit_student_request(uuid,text,date,time,time,text,text,text,text,text,bigint),
+  public.attendance_dsw_create_and_submit_event(text,date,time,time,text,text,jsonb),
+  public.attendance_pc_forward_to_chair(uuid,text),
+  public.attendance_pc_return_or_reject(uuid,boolean,text),
+  public.attendance_chairperson_decide(uuid,text,text),
+  public.attendance_pc_dispatch_to_faculty(uuid),
+  public.attendance_student_resubmit(uuid,text,date,time,time,text,text,text,text,text,bigint),
+  public.attendance_dashboard_rows(text,uuid,uuid)
+TO authenticated;
+
 -- Provisioning must be performed by a trusted administrator/service role:
 -- 1. Add each course's PC to course_program_coordinators (one row per course).
 -- 2. Keep faculty-course mappings in existing coordinator_assignments.
 -- 3. Add DSW Dean to attendance_role_assignments with role='dsw_dean'.
 -- 4. Configure attendance_academic_terms and attendance_student_placements each term.
--- 5. Add audited SECURITY DEFINER RPCs for student submit/resubmit, DSW event/roster
---    submit, PC forward/return, Chairperson decision, and PC faculty dispatch.
+-- 5. Provision DSW Dean as a university-wide assignment (department_id NULL).
+-- 6. Use the SECURITY DEFINER RPCs above for every request state transition.
 -- This migration intentionally does not add attendance marking or attendance-taking fields.
