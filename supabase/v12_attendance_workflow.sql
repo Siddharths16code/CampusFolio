@@ -138,14 +138,16 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_t
   SELECT EXISTS (
     SELECT 1 FROM public.course_program_coordinators pc
     JOIN public.profiles p ON p.user_id=pc.coordinator_id
+    JOIN public.courses c ON c.id=pc.course_id
     WHERE pc.course_id=p_course AND pc.coordinator_id=auth.uid()
-      AND p.verified_by_admin AND p.role='faculty'
+      AND p.verified_by_admin AND p.role='faculty' AND c.department_id=p.department_id
   );
 $$;
 
 CREATE OR REPLACE FUNCTION public.attendance_is_dsw(p_department uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
   SELECT EXISTS (SELECT 1 FROM public.attendance_role_assignments a
+    JOIN public.profiles p ON p.user_id=a.user_id AND p.verified_by_admin
     WHERE a.user_id=auth.uid() AND a.role='dsw_dean'
       AND (a.department_id IS NULL OR a.department_id=p_department));
 $$;
@@ -273,7 +275,8 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Approved student account required'; END IF;
   SELECT * INTO placement FROM public.attendance_student_placements
     WHERE student_id=auth.uid();
-  IF NOT FOUND OR placement.term_id<>p_term THEN
+  IF NOT FOUND OR placement.term_id<>p_term
+    OR placement.department_id<>me.department_id OR placement.course_id<>me.course_id THEN
     RAISE EXCEPTION 'Your current academic course/year/semester placement is not configured';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.attendance_academic_terms t
@@ -482,7 +485,9 @@ DECLARE r public.attendance_requests%ROWTYPE;
 BEGIN
   SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
   IF NOT FOUND OR r.source<>'student' OR r.student_id<>auth.uid()
-    OR r.status<>'returned_to_student_by_pc' THEN
+    OR r.status<>'returned_to_student_by_pc'
+    OR NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.user_id=auth.uid()
+      AND p.role='student' AND p.verified_by_admin) THEN
     RAISE EXCEPTION 'Only your request returned by the Program Coordinator can be resubmitted';
   END IF;
   IF length(trim(coalesce(p_event_name,''))) NOT BETWEEN 2 AND 180
