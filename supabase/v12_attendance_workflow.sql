@@ -109,8 +109,8 @@ CREATE TABLE IF NOT EXISTS public.attendance_reviews (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   request_id uuid NOT NULL REFERENCES public.attendance_requests(id) ON DELETE CASCADE,
   reviewer_id uuid NOT NULL REFERENCES public.profiles(user_id),
-  reviewer_role text NOT NULL CHECK (reviewer_role IN ('program_coordinator','chairperson')),
-  decision text NOT NULL CHECK (decision IN ('forwarded','verified','returned','rejected')),
+  reviewer_role text NOT NULL CHECK (reviewer_role IN ('program_coordinator','chairperson','dsw_dean')),
+  decision text NOT NULL CHECK (decision IN ('submitted','forwarded','verified','returned','rejected')),
   remark text,
   created_at timestamptz NOT NULL DEFAULT now(),
   CHECK (decision IN ('forwarded','verified') OR length(trim(coalesce(remark,''))) > 0)
@@ -366,6 +366,8 @@ BEGIN
     JOIN public.attendance_student_placements sp ON sp.student_id=x.value::uuid
     WHERE sp.department_id=group_row.department_id
       AND sp.course_id=group_row.course_id AND sp.term_id=group_row.term_id;
+    INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
+      VALUES(request_id,auth.uid(),'dsw_dean','submitted','University-wide DSW participant roster submitted for Chairperson verification');
   END LOOP;
   RETURN event_id;
 END $;
