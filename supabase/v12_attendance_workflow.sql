@@ -161,9 +161,9 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_t
       (r.source='student' AND r.student_id=auth.uid())
       OR (me.role='chairperson' AND me.department_id=r.department_id)
       OR public.attendance_is_pc(r.course_id)
-      OR EXISTS (SELECT 1 FROM public.coordinator_assignments ca
+      OR (me.role='faculty' AND EXISTS (SELECT 1 FROM public.coordinator_assignments ca
                  WHERE ca.faculty_id=auth.uid() AND ca.course_id=r.course_id
-                   AND r.status='forwarded_to_faculty')
+                   AND r.status='forwarded_to_faculty'))
       OR (r.source='dsw' AND public.attendance_is_dsw(r.department_id))
     )
   );
