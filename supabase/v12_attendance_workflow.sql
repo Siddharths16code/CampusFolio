@@ -252,6 +252,12 @@ CREATE POLICY attendance_evidence_upload_owner ON storage.objects
     bucket_id='attendance-evidence'
     AND (storage.foldername(name))[1]=(SELECT auth.uid())::text
   );
+DROP POLICY IF EXISTS attendance_evidence_delete_owner ON storage.objects;
+CREATE POLICY attendance_evidence_delete_owner ON storage.objects
+  FOR DELETE TO authenticated USING (
+    bucket_id='attendance-evidence'
+    AND (storage.foldername(name))[1]=(SELECT auth.uid())::text
+  );
 DROP POLICY IF EXISTS attendance_evidence_read_authorized ON storage.objects;
 CREATE POLICY attendance_evidence_read_authorized ON storage.objects
   FOR SELECT TO authenticated USING (
