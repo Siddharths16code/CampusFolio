@@ -229,7 +229,7 @@ REVOKE ALL ON FUNCTION public.attendance_is_pc(uuid),
 GRANT EXECUTE ON FUNCTION public.attendance_is_pc(uuid),
   public.attendance_is_dsw(uuid), public.attendance_can_read(uuid) TO authenticated;
 
-COMMIT;
+
 
 
 -- ============================================================
