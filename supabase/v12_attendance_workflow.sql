@@ -536,6 +536,29 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $
   ORDER BY r.event_date DESC,r.created_at DESC,s.full_name;
 $;
 
+
+CREATE OR REPLACE FUNCTION public.attendance_dsw_search_students(p_query text)
+RETURNS TABLE(
+  student_id uuid, student_name text, roll_no text, department_id uuid,
+  department_name text, course_id uuid, course_name text, term_id uuid,
+  academic_year_label text, year_number smallint, semester_number smallint
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $
+  SELECT p.user_id,p.full_name,p.roll_no,d.id,d.name,c.id,c.name,t.id,
+    t.academic_year_label,t.year_number,t.semester_number
+  FROM public.profiles p
+  JOIN public.attendance_student_placements sp ON sp.student_id=p.user_id
+  JOIN public.attendance_academic_terms t ON t.id=sp.term_id AND t.is_active
+  JOIN public.departments d ON d.id=sp.department_id
+  JOIN public.courses c ON c.id=sp.course_id
+  WHERE public.attendance_is_dsw(NULL) AND p.role='student'
+    AND p.verified_by_admin
+    AND length(trim(coalesce(p_query,'')))>=2
+    AND (p.full_name ILIKE '%'||trim(p_query)||'%'
+      OR p.roll_no ILIKE '%'||trim(p_query)||'%')
+  ORDER BY p.full_name LIMIT 50;
+$;
+
 -- All privileged functions are callable only by authenticated sessions and enforce auth.uid().
 REVOKE ALL ON FUNCTION public.attendance_submit_student_request(uuid,text,date,time,time,text,text,text,text,text,bigint),
   public.attendance_dsw_create_and_submit_event(text,date,time,time,text,text,jsonb),
@@ -544,7 +567,8 @@ REVOKE ALL ON FUNCTION public.attendance_submit_student_request(uuid,text,date,t
   public.attendance_chairperson_decide(uuid,text,text),
   public.attendance_pc_dispatch_to_faculty(uuid),
   public.attendance_student_resubmit(uuid,text,date,time,time,text,text,text,text,text,bigint),
-  public.attendance_dashboard_rows(text,uuid,uuid)
+  public.attendance_dashboard_rows(text,uuid,uuid),
+  public.attendance_dsw_search_students(text)
 FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.attendance_submit_student_request(uuid,text,date,time,time,text,text,text,text,text,bigint),
   public.attendance_dsw_create_and_submit_event(text,date,time,time,text,text,jsonb),
@@ -553,7 +577,8 @@ GRANT EXECUTE ON FUNCTION public.attendance_submit_student_request(uuid,text,dat
   public.attendance_chairperson_decide(uuid,text,text),
   public.attendance_pc_dispatch_to_faculty(uuid),
   public.attendance_student_resubmit(uuid,text,date,time,time,text,text,text,text,text,bigint),
-  public.attendance_dashboard_rows(text,uuid,uuid)
+  public.attendance_dashboard_rows(text,uuid,uuid),
+  public.attendance_dsw_search_students(text)
 TO authenticated;
 
 -- Provisioning must be performed by a trusted administrator/service role:
