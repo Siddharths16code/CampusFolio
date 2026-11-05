@@ -98,34 +98,34 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
    return path;
  }
  async function submitStudent(e){
-   e.preventDefault();setBusy(true);
+   e.preventDefault();setBusy(true);let uploadedPath=null;
    try{
      if(!placement?.term)throw Error('Your academic year/course placement is not configured. Contact the department administrator.');
-     const path=await uploadProof();
+     const path=await uploadProof();uploadedPath=path;
      const {error}=await supabase.rpc('attendance_submit_student_request',{
        p_term:placement.term_id,p_event_name:form.event_name,p_event_date:form.event_date,
        p_starts_at:form.starts_at||null,p_ends_at:form.ends_at||null,p_venue:form.venue,
        p_description:form.description,p_evidence_path:path,p_file_name:evidence.name,
        p_mime_type:evidence.type,p_file_size:evidence.size
      });
-     if(error)throw error;
+     if(error)throw error;uploadedPath=null;
      setForm({event_name:'',event_date:'',starts_at:'',ends_at:'',venue:'',description:''});setEvidence(null);
      await loadRows();notify('Request submitted to your Program Coordinator.');
-   }catch(err){notify(err.message)}finally{setBusy(false)}
+   }catch(err){if(uploadedPath)await supabase.storage.from('attendance-evidence').remove([uploadedPath]);notify(err.message)}finally{setBusy(false)}
  }
  async function resubmitStudent(requestId){
-   setBusy(true);
+   setBusy(true);let uploadedPath=null;
    try{
      if(!placement?.term)throw Error('Academic placement not configured.');
-     const path=await uploadProof();
+     const path=await uploadProof();uploadedPath=path;
      const {error}=await supabase.rpc('attendance_student_resubmit',{
        p_request:requestId,p_event_name:form.event_name,p_event_date:form.event_date,
        p_starts_at:form.starts_at||null,p_ends_at:form.ends_at||null,p_venue:form.venue,
        p_description:form.description,p_evidence_path:path,p_file_name:evidence.name,
        p_mime_type:evidence.type,p_file_size:evidence.size
      });
-     if(error)throw error;setResubmitTarget(null);setForm({event_name:'',event_date:'',starts_at:'',ends_at:'',venue:'',description:''});setEvidence(null);await loadRows();notify('Corrected request resubmitted to your Program Coordinator.');
-   }catch(err){notify(err.message)}finally{setBusy(false)}
+     if(error)throw error;uploadedPath=null;setResubmitTarget(null);setForm({event_name:'',event_date:'',starts_at:'',ends_at:'',venue:'',description:''});setEvidence(null);await loadRows();notify('Corrected request resubmitted to your Program Coordinator.');
+   }catch(err){if(uploadedPath)await supabase.storage.from('attendance-evidence').remove([uploadedPath]);notify(err.message)}finally{setBusy(false)}
  }
  async function viewHistory(requestId,eventName){
    const {data,error}=await supabase.from('attendance_reviews').select('reviewer_role,decision,remark,created_at').eq('request_id',requestId).order('created_at',{ascending:true});
