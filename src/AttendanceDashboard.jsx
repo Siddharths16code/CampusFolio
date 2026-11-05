@@ -21,7 +21,7 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
  const [yearFilter,setYearFilter]=useState('all'),[semesterFilter,setSemesterFilter]=useState('all');
  const [academicFilter,setAcademicFilter]=useState('all'),[eventFilter,setEventFilter]=useState('');
  const [form,setForm]=useState({event_name:'',event_date:'',starts_at:'',ends_at:'',venue:'',description:''});
- const [evidence,setEvidence]=useState(null);
+ const [evidence,setEvidence]=useState(null),[resubmitTarget,setResubmitTarget]=useState(null);
  const [search,setSearch]=useState(''),[matches,setMatches]=useState([]),[roster,setRoster]=useState([]);
  const [dswForm,setDswForm]=useState({event_name:'',event_date:'',starts_at:'',ends_at:'',venue:'',details:''});
 
@@ -123,7 +123,7 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
        p_description:form.description,p_evidence_path:path,p_file_name:evidence.name,
        p_mime_type:evidence.type,p_file_size:evidence.size
      });
-     if(error)throw error;await loadRows();notify('Corrected request resubmitted to your Program Coordinator.');
+     if(error)throw error;setResubmitTarget(null);setForm({event_name:'',event_date:'',starts_at:'',ends_at:'',venue:'',description:''});setEvidence(null);await loadRows();notify('Corrected request resubmitted to your Program Coordinator.');
    }catch(err){notify(err.message)}finally{setBusy(false)}
  }
  async function searchStudents(value){
@@ -163,8 +163,8 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
    {message&&<p className="attendance-message" role="status">{message}</p>}
 
    {mode==='student'&&<div className="attendance-grid">
-     <form className="attendance-panel" onSubmit={submitStudent}>
-       <h3>Submit an event request</h3>
+     <form className="attendance-panel" onSubmit={resubmitTarget?e=>{e.preventDefault();resubmitStudent(resubmitTarget)}:submitStudent}>
+       <h3>{resubmitTarget?'Correct and resubmit request':'Submit an event request'}</h3>
        {placement?.term?<p className="attendance-muted">{placement.term.academic_year_label} · Year {placement.term.year_number} · Semester {placement.term.semester_number}</p>:<p className="attendance-warning">Your course/year/semester placement is not configured yet.</p>}
        <label>Event name<input required minLength="2" maxLength="180" value={form.event_name} onChange={e=>setForm({...form,event_name:e.target.value})}/></label>
        <label>Event date<input type="date" required value={form.event_date} onChange={e=>setForm({...form,event_date:e.target.value})}/></label>
@@ -172,9 +172,9 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
        <label>Venue<input value={form.venue} onChange={e=>setForm({...form,venue:e.target.value})}/></label>
        <label>Event details<textarea rows="3" value={form.description} onChange={e=>setForm({...form,description:e.target.value})}/></label>
        <label>Supporting proof (PDF/JPG/PNG/WebP, max 8 MB)<input type="file" accept=".pdf,image/jpeg,image/png,image/webp" onChange={e=>setEvidence(e.target.files?.[0]||null)}/></label>
-       <button className="attendance-primary" disabled={busy||!placement?.term}>{busy?'Submitting…':'Submit to Program Coordinator'}</button>
+       <button className="attendance-primary" disabled={busy||!placement?.term}>{busy?'Submitting…':resubmitTarget?'Resubmit to Program Coordinator':'Submit to Program Coordinator'}</button>
      </form>
-     <div className="attendance-panel"><h3>Request history</h3><RequestTable rows={studentRequests} mode={mode} action={()=>{}}/></div>
+     <div className="attendance-panel"><h3>Request history</h3><RequestTable rows={studentRequests} mode={mode} action={()=>{}} onEdit={r=>{setResubmitTarget(r.request_id);setForm({event_name:r.event_name,event_date:r.event_date,starts_at:r.starts_at||'',ends_at:r.ends_at||'',venue:r.venue||'',description:r.description||''});setEvidence(null);notify('Attach updated proof before resubmitting.')}}/></div>
    </div>}
 
    {mode==='dsw'&&<div className="attendance-grid">
@@ -209,15 +209,15 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
  </section>;
 }
 
-function RequestTable({rows,mode,busy=false,action}){
+function RequestTable({rows,mode,busy=false,action,onEdit=()=>{}}){
  if(!rows.length)return <p className="attendance-muted">No attendance records found for this view.</p>;
- return <div className="attendance-table-wrap"><table className="attendance-table"><thead><tr><th>Student</th><th>Course / Term</th><th>Event</th><th>Status</th><th>Latest remark</th>{mode!=='student'&&mode!=='faculty'&&<th>Action</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.request_id+'-'+r.student_id+'-'+i}>
+ return <div className="attendance-table-wrap"><table className="attendance-table"><thead><tr><th>Student</th><th>Course / Term</th><th>Event</th><th>Status</th><th>Latest remark</th>{(mode==='student'||(mode!=='faculty'&&mode!=='student'))&&<th>Action</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.request_id+'-'+r.student_id+'-'+i}>
    <td><b>{r.student_name}</b><small>{r.roll_no}</small></td>
    <td>{r.course_name}<small>{r.academic_year_label} · Y{r.year_number}/S{r.semester_number}</small></td>
    <td><b>{r.event_name}</b><small>{r.event_date} · {fmtTime(r.starts_at)}–{fmtTime(r.ends_at)}</small></td>
    <td><span className={'attendance-status '+r.request_status}>{STATUS[r.request_status]||r.request_status}</span></td>
    <td>{r.latest_remark||'—'}<small>{r.latest_reviewer_role||''} {r.latest_decision||''}</small></td>
-   {mode!=='student'&&mode!=='faculty'&&<td className="attendance-actions">
+   {mode==='student'&&<td className="attendance-actions">{r.request_status==='returned_to_student_by_pc'&&<button disabled={busy} onClick={()=>onEdit(r)}>Edit and resubmit</button>}</td>}{mode!=='student'&&mode!=='faculty'&&<td className="attendance-actions">
      {mode==='pc'&&r.request_status==='submitted_to_pc'&&<><button disabled={busy} onClick={()=>action('attendance_pc_forward_to_chair',{p_request:r.request_id,p_remark:''},'Forwarded to Chairperson')}>Forward</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Remark for student');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:false,p_remark:remark},'Returned to student')}}>Return</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Reason for rejection');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:true,p_remark:remark},'Rejected')}}>Reject</button></>}
      {mode==='pc'&&r.request_status==='chairperson_returned'&&<><button disabled={busy} onClick={()=>action('attendance_pc_forward_to_chair',{p_request:r.request_id,p_remark:'Reviewed by PC and forwarded again'},'Re-forwarded to Chairperson')}>Re-forward</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Chairperson remark and instructions for student');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:false,p_remark:remark},'Returned to student')}}>Return to student</button></>}
      {mode==='pc'&&r.request_status==='chairperson_verified'&&<><button disabled={busy} onClick={()=>action('attendance_pc_dispatch_to_faculty',{p_request:r.request_id},'Forwarded to mapped faculty')}>Forward to faculty</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Remark for student');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:false,p_remark:remark},'Returned to student')}}>Return to student</button></>}
