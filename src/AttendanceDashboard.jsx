@@ -126,6 +126,16 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
      if(error)throw error;setResubmitTarget(null);setForm({event_name:'',event_date:'',starts_at:'',ends_at:'',venue:'',description:''});setEvidence(null);await loadRows();notify('Corrected request resubmitted to your Program Coordinator.');
    }catch(err){notify(err.message)}finally{setBusy(false)}
  }
+ async function viewEvidence(requestId){
+   const {data,error}=await supabase.from('attendance_request_evidence').select('storage_path,file_name').eq('request_id',requestId);
+   if(error){notify(error.message);return}
+   if(!data?.length){notify('No supporting proof attached.');return}
+   for(const item of data){
+     const signed=await supabase.storage.from('attendance-evidence').createSignedUrl(item.storage_path,60);
+     if(signed.error){notify(signed.error.message);return}
+     window.open(signed.data.signedUrl,'_blank','noopener,noreferrer');
+   }
+ }
  async function searchStudents(value){
    setSearch(value);if(value.trim().length<2){setMatches([]);return}
    const {data,error}=await supabase.rpc('attendance_dsw_search_students',{p_query:value});
@@ -174,7 +184,7 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
        <label>Supporting proof (PDF/JPG/PNG/WebP, max 8 MB)<input type="file" accept=".pdf,image/jpeg,image/png,image/webp" onChange={e=>setEvidence(e.target.files?.[0]||null)}/></label>
        <button className="attendance-primary" disabled={busy||!placement?.term}>{busy?'Submitting…':resubmitTarget?'Resubmit to Program Coordinator':'Submit to Program Coordinator'}</button>
      </form>
-     <div className="attendance-panel"><h3>Request history</h3><RequestTable rows={studentRequests} mode={mode} action={()=>{}} onEdit={r=>{setResubmitTarget(r.request_id);setForm({event_name:r.event_name,event_date:r.event_date,starts_at:r.starts_at||'',ends_at:r.ends_at||'',venue:r.venue||'',description:r.description||''});setEvidence(null);notify('Attach updated proof before resubmitting.')}}/></div>
+     <div className="attendance-panel"><h3>Request history</h3><RequestTable rows={studentRequests} mode={mode} action={()=>{}} onViewProof={viewEvidence} onEdit={r=>{setResubmitTarget(r.request_id);setForm({event_name:r.event_name,event_date:r.event_date,starts_at:r.starts_at||'',ends_at:r.ends_at||'',venue:r.venue||'',description:r.description||''});setEvidence(null);notify('Attach updated proof before resubmitting.')}}/></div>
    </div>}
 
    {mode==='dsw'&&<div className="attendance-grid">
@@ -191,7 +201,7 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
        <div className="attendance-roster"><b>Selected participants ({roster.length})</b>{roster.map(s=><div key={s.student_id}><span>{s.student_name} · {s.roll_no} <small>{s.course_name} · Y{s.year_number}/S{s.semester_number}</small></span><button type="button" onClick={()=>setRoster(v=>v.filter(x=>x.student_id!==s.student_id))}>Remove</button></div>)}</div>
        <button className="attendance-primary" disabled={busy||!roster.length}>{busy?'Submitting…':'Submit roster to Chairpersons'}</button>
      </form>
-     <div className="attendance-panel"><h3>Submitted DSW rosters</h3><RequestTable rows={rows} mode={mode} action={()=>{}}/></div>
+     <div className="attendance-panel"><h3>Submitted DSW rosters</h3><RequestTable rows={rows} mode={mode} action={()=>{}} onViewProof={viewEvidence}/></div>
    </div>}
 
    {['pc','chairperson','faculty'].includes(mode)&&<div className="attendance-panel">
@@ -204,12 +214,12 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
        {mode!=='faculty'&&<label>Status<select value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="all">All statuses</option>{Object.entries(STATUS).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>}
      </div>
      <div className="attendance-list-heading"><h3>{mode==='faculty'?'Verified student lists':mode==='pc'?'Course attendance requests':'Department attendance requests'}</h3><div><button onClick={exportExcel} disabled={!exportRows.length}>Excel</button><button onClick={exportPdf} disabled={!exportRows.length}>PDF</button></div></div>
-     <RequestTable rows={visibleRows} mode={mode} busy={busy} action={action}/>
+     <RequestTable rows={visibleRows} mode={mode} busy={busy} action={action} onViewProof={viewEvidence}/>
    </div>}
  </section>;
 }
 
-function RequestTable({rows,mode,busy=false,action,onEdit=()=>{}}){
+function RequestTable({rows,mode,busy=false,action,onEdit=()=>{},onViewProof=()=>{}}){
  if(!rows.length)return <p className="attendance-muted">No attendance records found for this view.</p>;
  return <div className="attendance-table-wrap"><table className="attendance-table"><thead><tr><th>Student</th><th>Course / Term</th><th>Event</th><th>Status</th><th>Latest remark</th>{(mode==='student'||(mode!=='faculty'&&mode!=='student'))&&<th>Action</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.request_id+'-'+r.student_id+'-'+i}>
    <td><b>{r.student_name}</b><small>{r.roll_no}</small></td>
@@ -217,7 +227,7 @@ function RequestTable({rows,mode,busy=false,action,onEdit=()=>{}}){
    <td><b>{r.event_name}</b><small>{r.event_date} · {fmtTime(r.starts_at)}–{fmtTime(r.ends_at)}</small></td>
    <td><span className={'attendance-status '+r.request_status}>{STATUS[r.request_status]||r.request_status}</span></td>
    <td>{r.latest_remark||'—'}<small>{r.latest_reviewer_role||''} {r.latest_decision||''}</small></td>
-   {mode==='student'&&<td className="attendance-actions">{r.request_status==='returned_to_student_by_pc'&&<button disabled={busy} onClick={()=>onEdit(r)}>Edit and resubmit</button>}</td>}{mode!=='student'&&mode!=='faculty'&&<td className="attendance-actions">
+   {mode==='student'&&<td className="attendance-actions"><button disabled={busy} onClick={()=>onViewProof(r.request_id)}>View proof</button>{r.request_status==='returned_to_student_by_pc'&&<button disabled={busy} onClick={()=>onEdit(r)}>Edit and resubmit</button>}</td>}{mode!=='student'&&mode!=='faculty'&&<td className="attendance-actions"><button disabled={busy} onClick={()=>onViewProof(r.request_id)}>View proof</button>
      {mode==='pc'&&r.request_status==='submitted_to_pc'&&<><button disabled={busy} onClick={()=>action('attendance_pc_forward_to_chair',{p_request:r.request_id,p_remark:''},'Forwarded to Chairperson')}>Forward</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Remark for student');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:false,p_remark:remark},'Returned to student')}}>Return</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Reason for rejection');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:true,p_remark:remark},'Rejected')}}>Reject</button></>}
      {mode==='pc'&&r.request_status==='chairperson_returned'&&<><button disabled={busy} onClick={()=>action('attendance_pc_forward_to_chair',{p_request:r.request_id,p_remark:'Reviewed by PC and forwarded again'},'Re-forwarded to Chairperson')}>Re-forward</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Chairperson remark and instructions for student');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:false,p_remark:remark},'Returned to student')}}>Return to student</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Reason for rejection');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:true,p_remark:remark},'Rejected')}}>Reject</button></>}
      {mode==='pc'&&r.request_status==='chairperson_verified'&&<><button disabled={busy} onClick={()=>action('attendance_pc_dispatch_to_faculty',{p_request:r.request_id},'Forwarded to mapped faculty')}>Forward to faculty</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Remark for student');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:false,p_remark:remark},'Returned to student')}}>Return to student</button><button disabled={busy} onClick={()=>{const remark=window.prompt('Reason for rejection');if(remark?.trim())action('attendance_pc_return_or_reject',{p_request:r.request_id,p_reject:true,p_remark:remark},'Rejected')}}>Reject</button></>}
