@@ -33,12 +33,15 @@ CREATE TABLE IF NOT EXISTS public.course_program_coordinators (
 );
 
 CREATE TABLE IF NOT EXISTS public.attendance_role_assignments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES public.profiles(user_id) ON DELETE CASCADE,
   role text NOT NULL CHECK (role IN ('dsw_dean')),
+  -- NULL department_id means university-wide DSW access; a UUID scopes access to one department.
   department_id uuid REFERENCES public.departments(id),
-  assigned_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY(user_id, role, department_id)
+  assigned_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS attendance_role_assignment_scope
+  ON public.attendance_role_assignments(user_id, role, COALESCE(department_id, '00000000-0000-0000-0000-000000000000'::uuid));
 
 CREATE TABLE IF NOT EXISTS public.dsw_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -203,6 +206,12 @@ GRANT SELECT ON public.attendance_academic_terms, public.attendance_student_plac
   public.course_program_coordinators, public.attendance_role_assignments, public.dsw_events,
   public.attendance_requests, public.attendance_request_students, public.attendance_reviews,
   public.attendance_faculty_dispatches TO authenticated;
+
+-- Restrict helper execution to signed-in users; the helpers still enforce auth.uid() and role checks.
+REVOKE ALL ON FUNCTION public.attendance_is_pc(uuid),
+  public.attendance_is_dsw(uuid), public.attendance_can_read(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.attendance_is_pc(uuid),
+  public.attendance_is_dsw(uuid), public.attendance_can_read(uuid) TO authenticated;
 
 COMMIT;
 
