@@ -46,7 +46,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS attendance_role_assignment_scope
 CREATE TABLE IF NOT EXISTS public.dsw_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   created_by uuid NOT NULL REFERENCES public.profiles(user_id),
-  department_id uuid NOT NULL REFERENCES public.departments(id),
+  department_id uuid REFERENCES public.departments(id),
   event_name text NOT NULL CHECK (length(trim(event_name)) BETWEEN 2 AND 180),
   event_date date NOT NULL,
   starts_at time,
@@ -92,6 +92,17 @@ CREATE TABLE IF NOT EXISTS public.attendance_request_students (
   course_id uuid NOT NULL REFERENCES public.courses(id),
   term_id uuid NOT NULL REFERENCES public.attendance_academic_terms(id),
   PRIMARY KEY(request_id, student_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.attendance_request_evidence (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  request_id uuid NOT NULL REFERENCES public.attendance_requests(id) ON DELETE CASCADE,
+  uploaded_by uuid NOT NULL REFERENCES public.profiles(user_id),
+  storage_path text NOT NULL UNIQUE,
+  file_name text NOT NULL,
+  mime_type text NOT NULL,
+  file_size bigint NOT NULL CHECK (file_size BETWEEN 1 AND 8388608),
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS public.attendance_reviews (
@@ -164,6 +175,7 @@ ALTER TABLE public.dsw_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attendance_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attendance_request_students ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attendance_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.attendance_request_evidence ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attendance_faculty_dispatches ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY attendance_terms_read ON public.attendance_academic_terms
@@ -183,8 +195,10 @@ CREATE POLICY attendance_role_assignment_read ON public.attendance_role_assignme
 CREATE POLICY dsw_events_read ON public.dsw_events
   FOR SELECT TO authenticated USING (
     created_by=auth.uid()
-    OR EXISTS (SELECT 1 FROM public.profiles p WHERE p.user_id=auth.uid()
-      AND p.role='chairperson' AND p.department_id=department_id)
+    OR EXISTS (SELECT 1 FROM public.attendance_requests r
+      JOIN public.profiles p ON p.user_id=auth.uid()
+      WHERE r.dsw_event_id=dsw_events.id AND p.verified_by_admin
+        AND p.role='chairperson' AND p.department_id=r.department_id)
     OR public.attendance_is_dsw(department_id)
   );
 CREATE POLICY attendance_requests_read ON public.attendance_requests
@@ -192,6 +206,8 @@ CREATE POLICY attendance_requests_read ON public.attendance_requests
 CREATE POLICY attendance_request_students_read ON public.attendance_request_students
   FOR SELECT TO authenticated USING (public.attendance_can_read(request_id));
 CREATE POLICY attendance_reviews_read ON public.attendance_reviews
+  FOR SELECT TO authenticated USING (public.attendance_can_read(request_id));
+CREATE POLICY attendance_request_evidence_read ON public.attendance_request_evidence
   FOR SELECT TO authenticated USING (public.attendance_can_read(request_id));
 CREATE POLICY attendance_dispatches_read ON public.attendance_faculty_dispatches
   FOR SELECT TO authenticated USING (public.attendance_can_read(request_id));
@@ -201,11 +217,11 @@ CREATE POLICY attendance_dispatches_read ON public.attendance_faculty_dispatches
 REVOKE ALL ON public.attendance_academic_terms, public.attendance_student_placements,
   public.course_program_coordinators, public.attendance_role_assignments, public.dsw_events,
   public.attendance_requests, public.attendance_request_students, public.attendance_reviews,
-  public.attendance_faculty_dispatches FROM anon, authenticated;
+  public.attendance_request_evidence, public.attendance_faculty_dispatches FROM anon, authenticated;
 GRANT SELECT ON public.attendance_academic_terms, public.attendance_student_placements,
   public.course_program_coordinators, public.attendance_role_assignments, public.dsw_events,
   public.attendance_requests, public.attendance_request_students, public.attendance_reviews,
-  public.attendance_faculty_dispatches TO authenticated;
+  public.attendance_request_evidence, public.attendance_faculty_dispatches TO authenticated;
 
 -- Restrict helper execution to signed-in users; the helpers still enforce auth.uid() and role checks.
 REVOKE ALL ON FUNCTION public.attendance_is_pc(uuid),
