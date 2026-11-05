@@ -233,6 +233,7 @@ COMMIT;
 
 
 -- ============================================================
+
 -- V12 WORKFLOW RPCs — all transitions are server-side and audited.
 -- ============================================================
 
@@ -263,7 +264,7 @@ CREATE OR REPLACE FUNCTION public.attendance_submit_student_request(
   p_starts_at time, p_ends_at time, p_venue text, p_description text,
   p_evidence_path text, p_file_name text, p_mime_type text, p_file_size bigint
 ) RETURNS uuid
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
 DECLARE me public.profiles%ROWTYPE; placement public.attendance_student_placements%ROWTYPE;
   request_id uuid;
 BEGIN
@@ -308,7 +309,8 @@ BEGIN
   INSERT INTO public.attendance_request_evidence(request_id,uploaded_by,storage_path,file_name,mime_type,file_size)
     VALUES(request_id,auth.uid(),p_evidence_path,p_file_name,p_mime_type,p_file_size);
   RETURN request_id;
-END $;
+END;
+$v12$;
 
 -- DSW Dean creates one university-wide event and submits a participant roster.
 -- The roster is grouped into separate course/term requests for Chairperson review.
@@ -316,7 +318,7 @@ CREATE OR REPLACE FUNCTION public.attendance_dsw_create_and_submit_event(
   p_event_name text, p_event_date date, p_starts_at time, p_ends_at time,
   p_venue text, p_details text, p_student_ids jsonb
 ) RETURNS uuid
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
 DECLARE event_id uuid; group_row record; request_id uuid; input_count integer; valid_count integer;
 BEGIN
   IF NOT public.attendance_is_dsw(NULL) THEN RAISE EXCEPTION 'University-wide DSW Dean permission required'; END IF;
@@ -370,13 +372,14 @@ BEGIN
       VALUES(request_id,auth.uid(),'dsw_dean','submitted','University-wide DSW participant roster submitted for Chairperson verification');
   END LOOP;
   RETURN event_id;
-END $;
+END;
+$v12$;
 
 -- PC forwards a student's request to the Chairperson. PC may re-forward a returned request.
 CREATE OR REPLACE FUNCTION public.attendance_pc_forward_to_chair(
   p_request uuid, p_remark text DEFAULT ''
 ) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
 DECLARE r public.attendance_requests%ROWTYPE;
 BEGIN
   SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
@@ -387,13 +390,14 @@ BEGIN
   UPDATE public.attendance_requests SET status='pending_chairperson',updated_at=now() WHERE id=p_request;
   INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
     VALUES(p_request,auth.uid(),'program_coordinator','forwarded',nullif(trim(p_remark),''));
-END $;
+END;
+$v12$;
 
 -- PC may return a student request for correction or reject it with a recorded reason.
 CREATE OR REPLACE FUNCTION public.attendance_pc_return_or_reject(
   p_request uuid, p_reject boolean, p_remark text
 ) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
 DECLARE r public.attendance_requests%ROWTYPE;
 BEGIN
   SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
@@ -409,13 +413,14 @@ BEGIN
   INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
     VALUES(p_request,auth.uid(),'program_coordinator',
       CASE WHEN p_reject THEN 'rejected' ELSE 'returned' END,trim(p_remark));
-END $;
+END;
+$v12$;
 
 -- Chairperson verifies, returns to PC with remarks, or rejects the request.
 CREATE OR REPLACE FUNCTION public.attendance_chairperson_decide(
   p_request uuid, p_decision text, p_remark text DEFAULT ''
 ) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
 DECLARE r public.attendance_requests%ROWTYPE; me public.profiles%ROWTYPE;
 BEGIN
   SELECT * INTO me FROM public.profiles
@@ -436,12 +441,13 @@ BEGIN
     WHERE id=p_request;
   INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
     VALUES(p_request,auth.uid(),'chairperson',p_decision,nullif(trim(p_remark),''));
-END $;
+END;
+$v12$;
 
 -- PC dispatches only Chairperson-verified requests to every faculty mapped to that course.
 CREATE OR REPLACE FUNCTION public.attendance_pc_dispatch_to_faculty(p_request uuid)
 RETURNS integer
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
 DECLARE r public.attendance_requests%ROWTYPE; n integer;
 BEGIN
   SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
@@ -462,7 +468,8 @@ BEGIN
   INSERT INTO public.attendance_reviews(request_id,reviewer_id,reviewer_role,decision,remark)
     VALUES(p_request,auth.uid(),'program_coordinator','forwarded','Dispatched to mapped faculty');
   RETURN n;
-END $;
+END;
+$v12$;
 
 -- Student resubmits a PC-returned request. Earlier reviews/evidence remain preserved.
 CREATE OR REPLACE FUNCTION public.attendance_student_resubmit(
@@ -470,7 +477,7 @@ CREATE OR REPLACE FUNCTION public.attendance_student_resubmit(
   p_ends_at time,p_venue text,p_description text,
   p_evidence_path text,p_file_name text,p_mime_type text,p_file_size bigint
 ) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
 DECLARE r public.attendance_requests%ROWTYPE;
 BEGIN
   SELECT * INTO r FROM public.attendance_requests WHERE id=p_request FOR UPDATE;
@@ -501,7 +508,8 @@ BEGIN
     WHERE id=p_request;
   INSERT INTO public.attendance_request_evidence(request_id,uploaded_by,storage_path,file_name,mime_type,file_size)
     VALUES(p_request,auth.uid(),p_evidence_path,p_file_name,p_mime_type,p_file_size);
-END $;
+END;
+$v12$;
 
 -- Safe, role-filtered dashboard feed; no direct cross-student profile access is granted.
 CREATE OR REPLACE FUNCTION public.attendance_dashboard_rows(
@@ -515,7 +523,7 @@ CREATE OR REPLACE FUNCTION public.attendance_dashboard_rows(
   semester_number smallint, latest_reviewer_role text, latest_decision text,
   latest_remark text, latest_reviewed_at timestamptz
 )
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
   SELECT r.id,r.source,r.event_name,r.event_date,r.starts_at,r.ends_at,r.venue,
     r.description,r.status,r.revision_number,s.user_id,s.full_name,s.roll_no,
     d.id,d.name,c.id,c.name,t.id,t.academic_year_label,t.year_number,t.semester_number,
@@ -536,7 +544,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $
     AND (p_course IS NULL OR r.course_id=p_course)
     AND (p_term IS NULL OR r.term_id=p_term)
   ORDER BY r.event_date DESC,r.created_at DESC,s.full_name;
-$;
+$v12$;
 
 
 CREATE OR REPLACE FUNCTION public.attendance_dsw_search_students(p_query text)
@@ -545,7 +553,7 @@ RETURNS TABLE(
   department_name text, course_id uuid, course_name text, term_id uuid,
   academic_year_label text, year_number smallint, semester_number smallint
 )
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $v12$
   SELECT p.user_id,p.full_name,p.roll_no,d.id,d.name,c.id,c.name,t.id,
     t.academic_year_label,t.year_number,t.semester_number
   FROM public.profiles p
@@ -559,7 +567,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $
     AND (p.full_name ILIKE '%'||trim(p_query)||'%'
       OR p.roll_no ILIKE '%'||trim(p_query)||'%')
   ORDER BY p.full_name LIMIT 50;
-$;
+$v12$;
 
 -- All privileged functions are callable only by authenticated sessions and enforce auth.uid().
 REVOKE ALL ON FUNCTION public.attendance_submit_student_request(uuid,text,date,time,time,text,text,text,text,text,bigint),
@@ -591,3 +599,5 @@ TO authenticated;
 -- 5. Provision DSW Dean as a university-wide assignment (department_id NULL).
 -- 6. Use the SECURITY DEFINER RPCs above for every request state transition.
 -- This migration intentionally does not add attendance marking or attendance-taking fields.
+
+COMMIT;
