@@ -71,7 +71,7 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
    (!eventFilter||r.event_name.toLowerCase().includes(eventFilter.toLowerCase())||r.event_date.includes(eventFilter))
  ),[rows,statusFilter,courseFilter,yearFilter,semesterFilter,academicFilter,eventFilter]);
  const exportRows=visibleRows.filter(r=>r.request_status==='forwarded_to_faculty'||(['chairperson','pc'].includes(mode)&&r.request_status==='chairperson_verified'));
- async function exportExcel(){
+async function exportExcel(){
    const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Verified Attendance List');
    const headers=['Student Name','Roll Number','Department','Course','Academic Year','Year','Semester','Event','Event Date','Start Time','End Time','Venue','Status'];
    ws.columns=headers.map(h=>({header:h,key:h,width:22}));
@@ -229,8 +229,12 @@ export default function AttendanceDashboard({profile,onNotice=()=>{}}){
 function RequestTable({rows,mode,busy=false,action,onEdit=()=>{},onViewProof=()=>{},onViewHistory=()=>{}}){
  if(!rows.length)return <p className="attendance-muted">No attendance records found for this view.</p>;
  return <div className="attendance-table-wrap"><table className="attendance-table"><thead><tr><th>Student</th><th>Course / Term</th><th>Event</th><th>Status</th><th>Latest remark</th>{(mode==='student'||(mode!=='faculty'&&mode!=='student'))&&<th>Action</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.request_id+'-'+r.student_id+'-'+i}>
-   <td><b>{r.student_name}</b><small>{r.roll_no}</small></td>
-   <td>{r.course_name}<small>{r.academic_year_label} · Y{r.year_number}/S{r.semester_number}</small></td>
+   <td>
+  <b>{r.student_name}</b>
+  <small>{r.roll_no}</small>
+  <small>Year {r.year_number} · Semester {r.semester_number}</small>
+</td>
+<td>{r.course_name}<small>{r.academic_year_label}</small></td>
    <td><b>{r.event_name}</b><small>{r.event_date} · {fmtTime(r.starts_at)}–{fmtTime(r.ends_at)}</small></td>
    <td><span className={'attendance-status '+r.request_status}>{STATUS[r.request_status]||r.request_status}</span></td>
    <td>{r.latest_remark||'—'}<small>{r.latest_reviewer_role||''} {r.latest_decision||''}</small></td>
